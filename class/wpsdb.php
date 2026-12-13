@@ -300,6 +300,16 @@ class WPSDB extends WPSDB_Base
             }
         }
 
+        // Apache honors this file; Nginx must also deny this directory in its
+        // server configuration because it does not read .htaccess files.
+        $htaccess = $upload_dir['basedir'] . DS . $upload_dir_name . DS . '.htaccess';
+        if (! file_exists($htaccess)) {
+            @file_put_contents(
+                $htaccess,
+                "<IfModule mod_authz_core.c>\nRequire all denied\n</IfModule>\n<IfModule !mod_authz_core.c>\nOrder deny,allow\nDeny from all\n</IfModule>\n",
+            );
+        }
+
         $upload_info['path'] .= DS . $upload_dir_name;
         $upload_info['url'] .= '/' . $upload_dir_name;
 
@@ -1363,14 +1373,22 @@ class WPSDB extends WPSDB_Base
         global $wpdb;
         $results = $wpdb->get_results(
             $wpdb->prepare(
-                'SELECT table_name, TABLE_ROWS FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = %s',
+                'SELECT TABLE_NAME AS table_name, TABLE_ROWS AS table_rows
+                FROM INFORMATION_SCHEMA.TABLES
+                WHERE TABLE_SCHEMA = %s AND TABLE_TYPE = %s',
                 DB_NAME,
+                'BASE TABLE',
             ),
             ARRAY_A,
         );
         $return = [];
-        foreach ($results as $results) {
-            $return[$results['table_name']] = ($results['TABLE_ROWS'] == 0 ? 1 : $results['TABLE_ROWS']);
+        foreach ((array) $results as $row) {
+            if (! isset($row['table_name'])) {
+                continue;
+            }
+
+            $table_rows = (int) ($row['table_rows'] ?? 0);
+            $return[$row['table_name']] = ($table_rows === 0 ? 1 : $table_rows);
         }
 
         return $return;

@@ -1692,6 +1692,26 @@ class WPSDB extends WPSDB_Base
     }
 
     /**
+     * Read rows as utf8mb4 so 4-byte characters (emoji, rare scripts)
+     * are not converted to "?" by a utf8mb3 connection.
+     */
+    private function set_export_charset()
+    {
+        global $wpdb;
+
+        if (empty($wpdb->dbh) || ! method_exists($wpdb, 'set_charset') || ! method_exists($wpdb, 'has_cap') || ! $wpdb->has_cap('utf8mb4')) {
+            return;
+        }
+
+        if (strtolower((string) $wpdb->charset) === 'utf8mb4') {
+            return;
+        }
+
+        $wpdb->set_charset($wpdb->dbh, 'utf8mb4');
+        $wpdb->charset = 'utf8mb4';
+    }
+
+    /**
      * Taken partially from phpMyAdmin and partially from
      * Alain Wolf, Zurich - Switzerland
      * Website: http://restkultur.ch/personal/wolf/scripts/db_backup/
@@ -1705,6 +1725,7 @@ class WPSDB extends WPSDB_Base
     {
         global $wpdb;
         $this->set_time_limit();
+        $this->set_export_charset();
 
         if (empty($this->form_data)) {
             $this->form_data = $this->parse_migration_form_data($_POST['form_data']);
@@ -1966,8 +1987,13 @@ class WPSDB extends WPSDB_Base
                         if (isset($ints[mb_strtolower($key)]) && $ints[mb_strtolower($key)]) {
                             // make sure there are no blank spots in the insert syntax,
                             // yet try to avoid quotation marks around integers
-                            $value = ($value === null || $value === '') ? $defs[mb_strtolower($key)] : $value;
-                            $values[] = ($value === '') ? "''" : $value;
+                            if ($value === null) {
+                                // Preserve NULL for nullable integer columns.
+                                $values[] = 'NULL';
+                            } else {
+                                $value = ($value === '') ? $defs[mb_strtolower($key)] : $value;
+                                $values[] = ($value === '') ? "''" : $value;
+                            }
                         } else {
                             if ($value === null) {
                                 $values[] = 'NULL';
@@ -2179,9 +2205,15 @@ class WPSDB extends WPSDB_Base
                 unset($_tmp);
             } elseif ($this->is_json($data, true)) {
                 $_tmp = [];
-                $data = json_decode($data, true);
-                foreach ($data as $key => $value) {
+                $json = json_decode($data, true);
+                foreach ($json as $key => $value) {
                     $_tmp[$key] = $this->recursive_unserialize_replace($value, false, $parent_serialized);
+                }
+
+                // Keep the original byte representation when no replacement
+                // was made. Re-encoding changes e.g. "https://" to "https:\/\/".
+                if ($_tmp === $json) {
+                    return $data;
                 }
 
                 $data = $_tmp;
@@ -2208,7 +2240,14 @@ class WPSDB extends WPSDB_Base
 
     public function db_backup_header()
     {
-        $charset = (defined('DB_CHARSET') ? DB_CHARSET : 'utf8');
+        global $wpdb;
+
+        $charset = (! empty($wpdb->charset)) ? $wpdb->charset : (defined('DB_CHARSET') ? DB_CHARSET : 'utf8');
+
+        if (method_exists($wpdb, 'has_cap') && $wpdb->has_cap('utf8mb4')) {
+            $charset = 'utf8mb4';
+        }
+
         $this->stow('# ' . __('WordPress MySQL database migration', 'wp-sync-db') . "\n", false);
         $this->stow("#\n", false);
         $this->stow('# ' . sprintf(__('Generated: %s', 'wp-sync-db'), date('l j. F Y H:i T')) . "\n", false);
